@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
+import hmac
 import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+from app.core.config import get_settings
 from app.database.session import get_db
 from app.models.db_models import Role, User
 from app.schemas.api_schemas import (
@@ -123,27 +125,29 @@ def logout(request: Request, current_user: User = Depends(get_current_user), db:
 
 @router.post("/forgot-password")
 def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """Generate a time-limited password reset token without leaking account existence."""
+    settings = get_settings()
     user = db.query(User).filter(User.email == payload.email.lower()).first()
     if not user:
         return {"message": "If an account exists for that email, a password reset token has been generated."}
-    token = secrets.token_urlsafe(18)
+    token = secrets.token_urlsafe(24)
     user.reset_token = token
     user.reset_token_expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
     db.commit()
-    # Returned in dev/demo mode so hackathon judges can verify recovery end-to-end without SMTP
-    return {
-        "message": "Password reset token issued (valid 30 minutes).",
-        "demo_reset_token": token,
-    }
+    resp: dict[str, str] = {"message": "Password reset token issued (valid 30 minutes)."}
+    if settings.APP_ENV != "production":
+        resp["demo_reset_token"] = token
+    return resp
 
 
 @router.post("/reset-password")
 def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
+    """Verify reset token in constant time and rotate account password."""
     user = db.query(User).filter(User.email == payload.email.lower()).first()
     if (
         not user
         or not user.reset_token
-        or user.reset_token != payload.reset_token
+        or not hmac.compare_digest(user.reset_token, payload.reset_token)
         or not user.reset_token_expires_at
         or user.reset_token_expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)
     ):
@@ -177,6 +181,9 @@ def update_user_role(
     admin: User = Depends(require_roles("super_admin")),
     db: Session = Depends(get_db),
 ):
+    """Update a user's RBAC role or active flag while preventing self-lockout."""
+    if user_id == admin.id and (not payload.is_active or payload.role_name != "super_admin"):
+        raise HTTPException(status_code=400, detail="Super Administrator cannot deactivate or demote themselves.")
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found")

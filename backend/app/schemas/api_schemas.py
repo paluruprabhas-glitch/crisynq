@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 # --- Auth & Users ---
@@ -13,6 +13,12 @@ RoleName = Literal[
 ]
 
 
+def _validate_password_strength(value: str) -> str:
+    if not any(c.isalpha() for c in value) or not any(c.isdigit() for c in value):
+        raise ValueError("Password must contain at least one letter and one digit.")
+    return value
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(..., min_length=2, max_length=150)
@@ -20,6 +26,11 @@ class RegisterRequest(BaseModel):
     role_name: RoleName = "field_responder"
     organization: str = Field(default="CRISYNQ Field Unit", max_length=150)
     phone: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, value: str) -> str:
+        return _validate_password_strength(value)
 
 
 class LoginRequest(BaseModel):
@@ -35,6 +46,11 @@ class ResetPasswordRequest(BaseModel):
     email: EmailStr
     reset_token: str = Field(..., min_length=6, max_length=255)
     new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_new_password(cls, value: str) -> str:
+        return _validate_password_strength(value)
 
 
 class UserRoleUpdate(BaseModel):
