@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     SECRET_KEY: str = "crisynq-dev-secret-change-in-production-64-chars-minimum-key-9981"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
-    ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
+    RENDER_EXTERNAL_URL: str = ""
 
     DATABASE_URL: str = ""
     SUPABASE_URL: str = ""
@@ -47,14 +48,22 @@ class Settings(BaseSettings):
 
     @property
     def effective_database_url(self) -> str:
-        if self.DATABASE_URL.strip():
-            return self.DATABASE_URL.strip()
+        raw = self.DATABASE_URL.strip()
+        if raw:
+            if raw.startswith("postgres://"):
+                return "postgresql+psycopg://" + raw[len("postgres://") :]
+            if raw.startswith("postgresql://"):
+                return "postgresql+psycopg://" + raw[len("postgresql://") :]
+            return raw
         db_path = BACKEND_DIR / "crisynq_local.db"
         return f"sqlite:///{db_path.as_posix()}"
 
     @property
     def cors_origins(self) -> List[str]:
-        return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+        origins = [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+        if self.RENDER_EXTERNAL_URL.strip() and self.RENDER_EXTERNAL_URL.strip() not in origins:
+            origins.append(self.RENDER_EXTERNAL_URL.strip())
+        return origins
 
     @property
     def is_postgres(self) -> bool:
