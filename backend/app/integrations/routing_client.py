@@ -1,10 +1,12 @@
 from datetime import datetime, timezone
+import logging
 import math
 from typing import Any, Dict, List
 import httpx
 from app.core.config import get_settings
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -103,8 +105,8 @@ async def compute_candidate_routes(
                     if not any(c["is_recommended"] for c in candidates):
                         candidates[-1]["is_recommended"] = True
                     return candidates
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("OSRM routing query failed (%s); falling back to geometric estimator.", type(exc).__name__)
 
     # Geometric / Haversine Fallback (clearly labelled)
     straight_km = max(1.2, haversine_km(orig_lat, orig_lng, dest_lat, dest_lng))

@@ -23,6 +23,7 @@ from app.models.db_models import (
 )
 from app.orchestrator.workflow import execute_emergency_orchestration
 from app.services.audit_service import record_audit_log, ws_manager
+from app.services.delivery_service import consume_reserved_inventory_for_order
 
 
 # In-memory lightweight simulation state controller (paused / running / step tracking)
@@ -367,15 +368,7 @@ async def advance_simulation_deliveries(db: Session) -> Dict[str, Any]:
                     veh.availability = True
                     veh.current_location_name = order.destination_name
             # Release reserved inventory upon actual delivery consumption
-            for item in order.supplies or []:
-                inv = db.query(Inventory).filter(Inventory.id == item.get("inventory_id")).first()
-                qty = int(item.get("quantity") or 0)
-                if inv and qty > 0:
-                    inv.quantity = max(0, inv.quantity - qty)
-                    inv.reserved_quantity = max(0, inv.reserved_quantity - qty)
-                s_req = db.query(SupplyRequest).filter(SupplyRequest.id == item.get("supply_request_id")).first()
-                if s_req:
-                    s_req.status = "fulfilled"
+            consume_reserved_inventory_for_order(db, order)
         elif next_pct >= 35.0:
             order.delivery_status = "in_transit"
             note = f"[SIMULATED GPS] Convoy in transit ({int(next_pct)}% complete)."

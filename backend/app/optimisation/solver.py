@@ -1,10 +1,10 @@
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from ortools.linear_solver import pywraplp
 from app.integrations.routing_client import haversine_km
 
 
-URGENCY_WEIGHTS = {
+URGENCY_WEIGHTS: Dict[str, float] = {
     "critical": 4.0,
     "high": 2.5,
     "medium": 1.5,
@@ -12,8 +12,10 @@ URGENCY_WEIGHTS = {
 }
 
 
-@dataclass
+@dataclass(frozen=True)
 class RequestInput:
+    """Normalized supply demand input for the deterministic OR-Tools solver."""
+
     id: str
     location_name: str
     latitude: float
@@ -24,8 +26,10 @@ class RequestInput:
     people_affected: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class InventoryInput:
+    """Normalized warehouse stock item available for allocation."""
+
     id: str
     warehouse_id: str
     warehouse_name: str
@@ -33,11 +37,13 @@ class InventoryInput:
     warehouse_lng: float
     item_name: str
     category: str
-    available_quantity: int  # quantity - reserved_quantity
+    available_quantity: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class VehicleInput:
+    """Normalized relief vehicle capacity record."""
+
     id: str
     vehicle_code: str
     vehicle_type: str
@@ -47,7 +53,8 @@ class VehicleInput:
     longitude: float
 
 
-def compute_priority_score(urgency: str, people_affected: int, required_qty: int) -> tuple[float, str]:
+def compute_priority_score(urgency: str, people_affected: int, required_qty: int) -> Tuple[float, str]:
+    """Compute a transparent 0-100 priority score and human-readable rationale."""
     base = URGENCY_WEIGHTS.get(urgency, 1.0) * 20.0
     pop_score = min(40.0, (people_affected / 100.0) * 1.6)
     scale_score = min(10.0, required_qty / 200.0)
@@ -59,25 +66,150 @@ def compute_priority_score(urgency: str, people_affected: int, required_qty: int
     return total, rationale
 
 
+def _solve_supply_milp(
+    scored_requests: List[Tuple[float, str, RequestInput]],
+    inventories: List[InventoryInput],
+) -> Tuple[Dict[Tuple[int, int], int], Dict[Tuple[int, int], float]]:
+    """Build and solve the OR-Tools CBC MILP maximizing priority-weighted supply fulfillment."""
+    solver = pywraplp.Solver.CreateSolver("CBC") or pywraplp.Solver.CreateSolver("GLOP")
+    if solver is None:
+        raise RuntimeError("Unable to initialize OR-Tools linear solver.")
+
+    decision_vars: Dict[Tuple[int, int], Any] = {}
+    distances: Dict[Tuple[int, int], float] = {}
+
+    for r_idx, (_score, _rat, req) in enumerate(scored_requests):
+        for i_idx, inv in enumerate(inventories):
+            if inv.category == req.supply_category and inv.available_quantity > 0:
+                max_possible = min(req.required_quantity, inv.available_quantity)
+                decision_vars[(r_idx, i_idx)] = solver.IntVar(0, max_possible, f"x_{r_idx}_{i_idx}")
+                distances[(r_idx, i_idx)] = haversine_km(
+                    inv.warehouse_lat, inv.warehouse_lng, req.latitude, req.longitude
+                )
+
+    for i_idx, inv in enumerate(inventories):
+        vars_for_inv = [decision_vars[(r, i_idx)] for r in range(len(scored_requests)) if (r, i_idx) in decision_vars]
+        if vars_for_inv:
+            solver.Add(sum(vars_for_inv) <= inv.available_quantity)
+
+    for r_idx, (_score, _rat, req) in enumerate(scored_requests):
+        vars_for_req = [decision_vars[(r_idx, i)] for i in range(len(inventories)) if (r_idx, i) in decision_vars]
+        if vars_for_req:
+            solver.Add(sum(vars_for_req) <= req.required_quantity)
+
+    objective = solver.Objective()
+    for (r_idx, i_idx), var in decision_vars.items():
+        coeff = max(1.0, (scored_requests[r_idx][0] * 10.0) - (distances[(r_idx, i_idx)] * 0.05))
+        objective.SetCoefficient(var, coeff)
+    objective.SetMaximization()
+
+    status = solver.Solve()
+    if status not in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
+        raise RuntimeError(f"OR-Tools solver failed to find feasible solution (status={status})")
+
+    solved_quantities = {
+        key: int(round(var.solution_value()))
+        for key, var in decision_vars.items()
+        if int(round(var.solution_value())) > 0
+    }
+    return solved_quantities, distances
+
+
+def _assign_vehicles_for_allocation(
+    *,
+    req: RequestInput,
+    inv: InventoryInput,
+    quantity: int,
+    dist_km: float,
+    inv_remaining: Dict[str, int],
+    available_vehicles: List[Dict[str, Any]],
+) -> Tuple[int, List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Match an allocated stock slice to available vehicles respecting capacity limits."""
+    qty_to_assign = min(quantity, inv_remaining[inv.id])
+    if qty_to_assign <= 0:
+        return 0, [], []
+
+    candidates = sorted(
+        [v for v in available_vehicles if v["remaining_capacity"] > 0],
+        key=lambda v: (
+            0 if v["warehouse_id"] == inv.warehouse_id else 1,
+            haversine_km(v["latitude"], v["longitude"], inv.warehouse_lat, inv.warehouse_lng),
+            -v["remaining_capacity"],
+        ),
+    )
+    if not candidates:
+        return 0, [], []
+
+    assigned_total = 0
+    allocs: List[Dict[str, Any]] = []
+    veh_assignments: List[Dict[str, Any]] = []
+
+    for veh in candidates:
+        if qty_to_assign <= 0:
+            break
+        load = min(qty_to_assign, veh["remaining_capacity"])
+        if load <= 0:
+            continue
+
+        veh["remaining_capacity"] -= load
+        inv_remaining[inv.id] -= load
+        qty_to_assign -= load
+        assigned_total += load
+
+        allocs.append(
+            {
+                "supply_request_id": req.id,
+                "location_name": req.location_name,
+                "destination_lat": req.latitude,
+                "destination_lng": req.longitude,
+                "supply_category": req.supply_category,
+                "warehouse_id": inv.warehouse_id,
+                "warehouse_name": inv.warehouse_name,
+                "inventory_id": inv.id,
+                "item_name": inv.item_name,
+                "vehicle_id": veh["id"],
+                "vehicle_code": veh["vehicle_code"],
+                "vehicle_capacity_units": veh["capacity_units"],
+                "requested_quantity": req.required_quantity,
+                "allocated_quantity": load,
+                "distance_km": dist_km,
+                "explanation": (
+                    f"OR-Tools assigned {load} units of {inv.item_name} from {inv.warehouse_name} "
+                    f"({dist_km} km away) via {veh['vehicle_code']} (cap {veh['capacity_units']})."
+                ),
+            }
+        )
+        veh_assignments.append(
+            {
+                "vehicle_id": veh["id"],
+                "vehicle_code": veh["vehicle_code"],
+                "warehouse_id": inv.warehouse_id,
+                "destination": req.location_name,
+                "assigned_units": load,
+                "capacity_units": veh["capacity_units"],
+                "utilisation_pct": round(
+                    ((veh["capacity_units"] - veh["remaining_capacity"]) / veh["capacity_units"]) * 100.0, 1
+                ),
+            }
+        )
+
+    return assigned_total, allocs, veh_assignments
+
+
 def optimise_resource_allocation(
     requests: List[RequestInput],
     inventories: List[InventoryInput],
     vehicles: List[VehicleInput],
 ) -> Dict[str, Any]:
     """
-    Deterministic Mixed-Integer / Linear Resource Optimisation using Google OR-Tools (CBC/GLOP).
+    Deterministic Mixed-Integer Resource Optimisation using Google OR-Tools (CBC/GLOP).
 
-    Enforces:
-    1. Inventory conservation: sum_r x[r, i] <= available_quantity[i] (never over-allocates).
-    2. Demand cap: sum_i x[r, i] <= required_quantity[r].
-    3. Category matching: x[r, i] = 0 if request.category != inventory.category.
-    4. Objective: Maximize priority-weighted allocated units while penalizing distance (km).
-    5. Vehicle matching: Greedily/deterministically assigns available vehicles to warehouse->destination
-       deliveries respecting vehicle capacity_units (splits or caps shipments so no vehicle exceeds capacity).
+    Guarantees inventory conservation, demand upper bounds, category matching,
+    minimum-distance preference, and strict vehicle capacity enforcement.
     """
     if not requests:
         return {
-            "solver": "OR-Tools CBC/MILP",
+            "solver": "Google OR-Tools CBC MILP",
             "prioritised_requests": [],
             "allocations": [],
             "unfulfilled_demand": [],
@@ -94,57 +226,13 @@ def optimise_resource_allocation(
             "explanation": "No pending supply requests to optimise.",
         }
 
-    # Rank requests deterministically
-    scored_requests = []
-    for req in requests:
-        score, rationale = compute_priority_score(req.urgency, req.people_affected, req.required_quantity)
-        scored_requests.append((score, rationale, req))
-    scored_requests.sort(key=lambda item: item[0], reverse=True)
+    scored_requests = sorted(
+        [(*compute_priority_score(r.urgency, r.people_affected, r.required_quantity), r) for r in requests],
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    solved_quantities, distances = _solve_supply_milp(scored_requests, inventories)
 
-    solver = pywraplp.Solver.CreateSolver("CBC")
-    if solver is None:
-        solver = pywraplp.Solver.CreateSolver("GLOP")
-
-    # Decision variables x[r_idx, i_idx] = integer units allocated from inventory i to request r
-    x: dict[tuple[int, int], Any] = {}
-    distances: dict[tuple[int, int], float] = {}
-
-    for r_idx, (score, _rat, req) in enumerate(scored_requests):
-        for i_idx, inv in enumerate(inventories):
-            if inv.category == req.supply_category and inv.available_quantity > 0:
-                max_possible = min(req.required_quantity, inv.available_quantity)
-                x[(r_idx, i_idx)] = solver.IntVar(0, max_possible, f"x_{r_idx}_{i_idx}")
-                distances[(r_idx, i_idx)] = haversine_km(
-                    inv.warehouse_lat, inv.warehouse_lng, req.latitude, req.longitude
-                )
-
-    # Constraint 1: Inventory conservation (never exceed available stock)
-    for i_idx, inv in enumerate(inventories):
-        vars_for_inv = [x[(r_idx, i_idx)] for r_idx in range(len(scored_requests)) if (r_idx, i_idx) in x]
-        if vars_for_inv:
-            solver.Add(sum(vars_for_inv) <= inv.available_quantity)
-
-    # Constraint 2: Request demand upper bound
-    for r_idx, (_score, _rat, req) in enumerate(scored_requests):
-        vars_for_req = [x[(r_idx, i_idx)] for i_idx in range(len(inventories)) if (r_idx, i_idx) in x]
-        if vars_for_req:
-            solver.Add(sum(vars_for_req) <= req.required_quantity)
-
-    # Objective: Maximize priority-weighted fulfillment minus small distance penalty
-    objective = solver.Objective()
-    for (r_idx, i_idx), var in x.items():
-        prio_score = scored_requests[r_idx][0]
-        dist_km = distances[(r_idx, i_idx)]
-        # Weight priority heavily (10.0 * prio_score) and subtract 0.05 * dist_km per unit
-        coeff = max(1.0, (prio_score * 10.0) - (dist_km * 0.05))
-        objective.SetCoefficient(var, coeff)
-    objective.SetMaximization()
-
-    status = solver.Solve()
-    if status not in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
-        raise RuntimeError(f"OR-Tools solver failed to find feasible solution (status={status})")
-
-    # Track remaining stock and vehicle capacities
     inv_remaining = {inv.id: inv.available_quantity for inv in inventories}
     available_vehicles = [
         {
@@ -168,85 +256,21 @@ def optimise_resource_allocation(
 
     for r_idx, (score, rationale, req) in enumerate(scored_requests):
         total_req_allocated = 0
-        req_alloc_details = []
-
         for i_idx, inv in enumerate(inventories):
-            if (r_idx, i_idx) not in x:
-                continue
-            qty = int(round(x[(r_idx, i_idx)].solution_value()))
+            qty = solved_quantities.get((r_idx, i_idx), 0)
             if qty <= 0:
                 continue
-
-            # Strictly bound to remaining inventory (defense-in-depth)
-            qty = min(qty, inv_remaining[inv.id])
-            if qty <= 0:
-                continue
-
-            # Assign vehicle(s) respecting vehicle capacity constraints
-            qty_left_to_assign = qty
-            # Prefer idle vehicles at the source warehouse, else closest available vehicle
-            candidate_vehicles = sorted(
-                [v for v in available_vehicles if v["remaining_capacity"] > 0],
-                key=lambda v: (
-                    0 if v["warehouse_id"] == inv.warehouse_id else 1,
-                    haversine_km(v["latitude"], v["longitude"], inv.warehouse_lat, inv.warehouse_lng),
-                    -v["remaining_capacity"],
-                ),
+            assigned, alloc_rows, veh_rows = _assign_vehicles_for_allocation(
+                req=req,
+                inv=inv,
+                quantity=qty,
+                dist_km=distances[(r_idx, i_idx)],
+                inv_remaining=inv_remaining,
+                available_vehicles=available_vehicles,
             )
-
-            if not candidate_vehicles:
-                # Cannot transport without vehicle capacity -> record as unfulfilled transport constraint
-                continue
-
-            for veh in candidate_vehicles:
-                if qty_left_to_assign <= 0:
-                    break
-                load = min(qty_left_to_assign, veh["remaining_capacity"])
-                if load <= 0:
-                    continue
-
-                veh["remaining_capacity"] -= load
-                inv_remaining[inv.id] -= load
-                qty_left_to_assign -= load
-                total_req_allocated += load
-
-                dist_km = distances[(r_idx, i_idx)]
-                alloc_row = {
-                    "supply_request_id": req.id,
-                    "location_name": req.location_name,
-                    "destination_lat": req.latitude,
-                    "destination_lng": req.longitude,
-                    "supply_category": req.supply_category,
-                    "warehouse_id": inv.warehouse_id,
-                    "warehouse_name": inv.warehouse_name,
-                    "inventory_id": inv.id,
-                    "item_name": inv.item_name,
-                    "vehicle_id": veh["id"],
-                    "vehicle_code": veh["vehicle_code"],
-                    "vehicle_capacity_units": veh["capacity_units"],
-                    "requested_quantity": req.required_quantity,
-                    "allocated_quantity": load,
-                    "distance_km": dist_km,
-                    "explanation": (
-                        f"OR-Tools assigned {load} units of {inv.item_name} from {inv.warehouse_name} "
-                        f"({dist_km} km away) via {veh['vehicle_code']} (cap {veh['capacity_units']})."
-                    ),
-                }
-                allocations.append(alloc_row)
-                req_alloc_details.append(alloc_row)
-                vehicle_assignments.append(
-                    {
-                        "vehicle_id": veh["id"],
-                        "vehicle_code": veh["vehicle_code"],
-                        "warehouse_id": inv.warehouse_id,
-                        "destination": req.location_name,
-                        "assigned_units": load,
-                        "capacity_units": veh["capacity_units"],
-                        "utilisation_pct": round(
-                            ((veh["capacity_units"] - veh["remaining_capacity"]) / veh["capacity_units"]) * 100.0, 1
-                        ),
-                    }
-                )
+            total_req_allocated += assigned
+            allocations.extend(alloc_rows)
+            vehicle_assignments.extend(veh_rows)
 
         unfulfilled_qty = max(0, req.required_quantity - total_req_allocated)
         if unfulfilled_qty > 0:
@@ -277,19 +301,6 @@ def optimise_resource_allocation(
             }
         )
 
-    remaining_inventory = [
-        {
-            "inventory_id": inv.id,
-            "warehouse_id": inv.warehouse_id,
-            "warehouse_name": inv.warehouse_name,
-            "category": inv.category,
-            "item_name": inv.item_name,
-            "initial_available": inv.available_quantity,
-            "remaining_quantity": inv_remaining[inv.id],
-        }
-        for inv in inventories
-    ]
-
     total_req = sum(r.required_quantity for r in requests)
     total_alloc = sum(a["allocated_quantity"] for a in allocations)
 
@@ -299,7 +310,18 @@ def optimise_resource_allocation(
         "allocations": allocations,
         "unfulfilled_demand": unfulfilled_demand,
         "vehicle_assignments": vehicle_assignments,
-        "remaining_inventory": remaining_inventory,
+        "remaining_inventory": [
+            {
+                "inventory_id": inv.id,
+                "warehouse_id": inv.warehouse_id,
+                "warehouse_name": inv.warehouse_name,
+                "category": inv.category,
+                "item_name": inv.item_name,
+                "initial_available": inv.available_quantity,
+                "remaining_quantity": inv_remaining[inv.id],
+            }
+            for inv in inventories
+        ],
         "summary": {
             "total_requested_units": total_req,
             "total_allocated_units": total_alloc,

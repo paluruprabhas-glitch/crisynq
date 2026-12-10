@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   Activity,
@@ -17,7 +17,6 @@ import {
   ShieldCheck,
   Truck,
   UserCheck,
-  Users,
   X,
 } from "lucide-react";
 import { CrisynqLogo } from "../components/CrisynqLogo";
@@ -109,7 +108,12 @@ export function DashboardLayout() {
           <Link to="/" onClick={() => setSidebarOpen(false)}>
             <CrisynqLogo size={34} />
           </Link>
-          <button onClick={() => setSidebarOpen(false)} className="lg:hidden text-slate-400 hover:text-white">
+          <button
+            type="button"
+            aria-label="Close navigation sidebar"
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden text-slate-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-lg p-1"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -168,7 +172,12 @@ export function DashboardLayout() {
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-30 h-16 bg-[#060B18]/85 backdrop-blur-md border-b border-slate-800/80 px-4 lg:px-8 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <button onClick={() => setSidebarOpen(true)} className="lg:hidden p-2 rounded-lg bg-slate-800/70 text-slate-200">
+            <button
+              type="button"
+              aria-label="Open navigation sidebar"
+              onClick={() => setSidebarOpen(true)}
+              className="lg:hidden p-2 rounded-lg bg-slate-800/70 text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
               <Menu className="w-5 h-5" />
             </button>
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">

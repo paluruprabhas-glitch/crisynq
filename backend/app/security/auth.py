@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import logging
 import secrets
 from typing import Optional
 from fastapi import Depends, HTTPException, Request, status
@@ -12,6 +13,7 @@ from app.database.session import get_db
 from app.models.db_models import Role, User
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 ALGORITHM = "HS256"
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -30,7 +32,8 @@ def verify_password(plain_password: str, stored_hash: str) -> bool:
             return False
         dk = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt.encode("utf-8"), 210_000)
         return hmac.compare_digest(dk.hex(), hex_digest)
-    except Exception:
+    except (ValueError, AttributeError) as exc:
+        logger.debug("Password verification failed due to malformed hash format: %s", type(exc).__name__)
         return False
 
 

@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
+import logging
 from typing import Any, Dict, List
 import httpx
 from app.core.config import get_settings
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 WMO_CODE_LABELS = {
     0: "Clear sky",
@@ -121,8 +123,8 @@ async def fetch_weather_observation(
                     "is_simulated": False,
                     "observed_at": datetime.now(timezone.utc).isoformat(),
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("OpenWeatherMap query failed (%s); falling back to Open-Meteo.", type(exc).__name__)
 
     # Try Open-Meteo (live free meteorological API)
     try:
@@ -176,5 +178,6 @@ async def fetch_weather_observation(
                 "is_simulated": False,
                 "observed_at": datetime.now(timezone.utc).isoformat(),
             }
-    except Exception:
+    except Exception as exc:
+        logger.warning("Open-Meteo query failed (%s); using demonstration weather adapter.", type(exc).__name__)
         return _simulated_weather_fallback(location_name, latitude, longitude, "Live API Unreachable")

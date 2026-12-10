@@ -1,9 +1,11 @@
 import json
+import logging
 from typing import Any, Dict, Optional
 from app.core.config import get_settings
 from app.security.guardrails import sanitize_untrusted_dict
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 async def invoke_gemini_json(system_instruction: str, prompt_payload: Dict[str, Any]) -> tuple[Optional[Dict[str, Any]], str]:
@@ -41,5 +43,6 @@ async def invoke_gemini_json(system_instruction: str, prompt_payload: Dict[str, 
         if not isinstance(parsed, dict):
             return None, "deterministic_fallback_non_dict"
         return sanitize_untrusted_dict(parsed), f"gemini:{settings.GEMINI_MODEL}"
-    except Exception:
+    except Exception as exc:
+        logger.warning("Gemini API call failed (%s); falling back to deterministic engine.", type(exc).__name__)
         return None, "deterministic_fallback_api_error"

@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
+
 from app.database.session import get_db
 from app.models.db_models import (
     AgentMessage,
@@ -9,22 +9,19 @@ from app.models.db_models import (
     ApprovalRequest,
     AuditLog,
     DeliveryOrder,
-    DeliveryTracking,
     EmergencyIncident,
-    Inventory,
     Notification,
     ResourceAllocation,
-    SupplyRequest,
     User,
-    Vehicle,
-    Warehouse,
 )
 from app.orchestrator.workflow import execute_emergency_orchestration
 from app.schemas.api_schemas import ApprovalDecisionRequest, DeliveryStatusUpdate
 from app.security.auth import get_client_ip, get_current_user, require_roles
 from app.security.guardrails import sanitize_text
+from app.services.analytics_service import compute_analytics_overview
 from app.services.approval_service import decide_approval
-from app.services.audit_service import create_notification, record_audit_log, ws_manager
+from app.services.audit_service import ws_manager
+from app.services.delivery_service import list_serialized_deliveries, transition_delivery_status
 from app.simulation.flood_simulation import (
     SIMULATION_STATE,
     advance_simulation_deliveries,
@@ -36,13 +33,13 @@ from app.simulation.flood_simulation import (
 router = APIRouter(prefix="/api", tags=["AI Agents, Approvals, Deliveries, Simulation & Analytics"])
 
 
-# --- Multi-Agent Orchestration & Monitoring ---
 @router.post("/orchestrate/{incident_id}")
 async def trigger_orchestration(
     incident_id: str,
     current_user: User = Depends(require_roles("emergency_coordinator", "field_responder")),
     db: Session = Depends(get_db),
 ):
+    """Execute the 6-agent LangGraph orchestration pipeline for a given incident."""
     try:
         return await execute_emergency_orchestration(db, incident_id=incident_id, actor_user=current_user)
     except ValueError as exc:
@@ -56,6 +53,7 @@ def list_agent_runs(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Return persisted agent execution records with inputs, outputs, evidence, and confidence."""
     q = db.query(AgentRun)
     if incident_id:
         q = q.filter(AgentRun.incident_id == incident_id)
@@ -93,6 +91,7 @@ def list_agent_messages(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Return structured inter-agent messages for auditability and timeline inspection."""
     q = db.query(AgentMessage)
     if incident_id:
         q = q.filter(AgentMessage.incident_id == incident_id)
@@ -116,7 +115,6 @@ def list_agent_messages(
     ]
 
 
-# --- Human Approvals ---
 @router.get("/approvals")
 def list_approvals(
     status_filter: Optional[str] = None,
@@ -124,6 +122,7 @@ def list_approvals(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List pending and historical human approval requests."""
     q = db.query(ApprovalRequest)
     if not include_simulated:
         q = q.filter(ApprovalRequest.is_simulated.is_(False))
@@ -159,6 +158,7 @@ def decide_approval_endpoint(
     current_user: User = Depends(require_roles("emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
+    """Approve or reject a proposed relief action with transactional inventory reservation."""
     approval = decide_approval(
         db,
         approval_id=approval_id,
@@ -175,60 +175,14 @@ def decide_approval_endpoint(
     }
 
 
-# --- Deliveries ---
 @router.get("/deliveries")
 def list_deliveries(
     include_simulated: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    q = db.query(DeliveryOrder)
-    if not include_simulated:
-        q = q.filter(DeliveryOrder.is_simulated.is_(False))
-    rows = q.order_by(DeliveryOrder.created_at.desc()).all()
-    wh_map = {w.id: w.name for w in db.query(Warehouse).all()}
-    veh_map = {v.id: v.vehicle_code for v in db.query(Vehicle).all()}
-    out = []
-    for d in rows:
-        tracks = (
-            db.query(DeliveryTracking)
-            .filter(DeliveryTracking.delivery_order_id == d.id)
-            .order_by(DeliveryTracking.recorded_at.desc())
-            .limit(5)
-            .all()
-        )
-        out.append(
-            {
-                "id": d.id,
-                "order_code": d.order_code,
-                "incident_id": d.incident_id,
-                "warehouse_id": d.warehouse_id,
-                "warehouse_name": wh_map.get(d.warehouse_id, "Unknown"),
-                "destination_name": d.destination_name,
-                "destination_lat": d.destination_lat,
-                "destination_lng": d.destination_lng,
-                "vehicle_id": d.vehicle_id,
-                "vehicle_code": veh_map.get(d.vehicle_id, "Unassigned"),
-                "route_option_id": d.route_option_id,
-                "supplies": d.supplies,
-                "estimated_distance_km": d.estimated_distance_km,
-                "estimated_duration_min": d.estimated_duration_min,
-                "approval_status": d.approval_status,
-                "delivery_status": d.delivery_status,
-                "is_simulated": d.is_simulated,
-                "created_at": d.created_at.isoformat() if d.created_at else None,
-                "latest_tracking": {
-                    "progress_percent": tracks[0].progress_percent,
-                    "status_note": tracks[0].status_note,
-                    "latitude": tracks[0].latitude,
-                    "longitude": tracks[0].longitude,
-                    "is_simulated_gps": tracks[0].is_simulated_gps,
-                }
-                if tracks
-                else None,
-            }
-        )
-    return out
+    """Return delivery orders with warehouse, vehicle, and latest simulated GPS tracking."""
+    return list_serialized_deliveries(db, include_simulated=include_simulated)
 
 
 @router.patch("/deliveries/{delivery_id}/status")
@@ -236,120 +190,35 @@ async def update_delivery_status(
     delivery_id: str,
     payload: DeliveryStatusUpdate,
     request: Request,
-    current_user: User = Depends(require_roles("logistics_operator", "warehouse_manager", "emergency_coordinator", "field_responder")),
+    current_user: User = Depends(
+        require_roles("logistics_operator", "warehouse_manager", "emergency_coordinator", "field_responder")
+    ),
     db: Session = Depends(get_db),
 ):
-    order = db.query(DeliveryOrder).filter(DeliveryOrder.id == delivery_id).first()
-    if not order:
-        raise HTTPException(status_code=404, detail="Delivery order not found")
-
-    # CRITICAL SECURITY INVARIANT: Never allow unapproved dispatch or transit
-    if payload.delivery_status in ("preparing", "dispatched", "in_transit", "delivered"):
-        if order.approval_status != "approved":
-            raise HTTPException(
-                status_code=403,
-                detail="Human approval required: unapproved delivery orders cannot be prepared, dispatched, or delivered.",
-            )
-
-    order.delivery_status = payload.delivery_status
-    order.updated_at = datetime.now(timezone.utc)
-
-    progress = payload.progress_percent
-    if progress is None:
-        progress = {
-            "preparing": 10.0,
-            "dispatched": 25.0,
-            "in_transit": 60.0,
-            "delivered": 100.0,
-            "delayed": 50.0,
-            "cancelled": 0.0,
-        }.get(payload.delivery_status, 0.0)
-
-    if order.vehicle_id:
-        veh = db.query(Vehicle).filter(Vehicle.id == order.vehicle_id).first()
-        if veh:
-            if payload.delivery_status == "delivered":
-                veh.status = "idle"
-                veh.availability = True
-                veh.latitude = order.destination_lat
-                veh.longitude = order.destination_lng
-                veh.current_location_name = order.destination_name
-            elif payload.delivery_status in ("dispatched", "in_transit"):
-                veh.status = "in_transit"
-                veh.availability = False
-            elif payload.delivery_status == "delayed":
-                veh.status = "delayed"
-
-    # Consume reserved inventory upon delivery completion
-    if payload.delivery_status == "delivered":
-        for item in order.supplies or []:
-            inv = db.query(Inventory).filter(Inventory.id == item.get("inventory_id")).first()
-            qty = int(item.get("quantity") or 0)
-            if inv and qty > 0:
-                inv.quantity = max(0, inv.quantity - qty)
-                inv.reserved_quantity = max(0, inv.reserved_quantity - qty)
-            s_req = db.query(SupplyRequest).filter(SupplyRequest.id == item.get("supply_request_id")).first()
-            if s_req:
-                s_req.status = "fulfilled"
-        create_notification(
-            db,
-            category="delivery_completed",
-            severity="info",
-            title=f"Delivery Completed: {order.order_code}",
-            message=f"Relief convoy arrived at {order.destination_name} and completed handoff.",
-            target_role="emergency_coordinator",
-            related_entity_type="delivery_order",
-            related_entity_id=order.id,
-            is_simulated=order.is_simulated,
-        )
-    elif payload.delivery_status == "delayed":
-        create_notification(
-            db,
-            category="delivery_delay",
-            severity="warning",
-            title=f"Delivery Delayed: {order.order_code}",
-            message=payload.status_note,
-            target_role="emergency_coordinator",
-            related_entity_type="delivery_order",
-            related_entity_id=order.id,
-            is_simulated=order.is_simulated,
-        )
-
-    db.add(
-        DeliveryTracking(
-            delivery_order_id=order.id,
-            vehicle_id=order.vehicle_id,
-            latitude=order.destination_lat if payload.delivery_status == "delivered" else order.destination_lat,
-            longitude=order.destination_lng if payload.delivery_status == "delivered" else order.destination_lng,
-            progress_percent=progress,
-            status_note=sanitize_text(payload.status_note, 255),
-            is_simulated_gps=True,
-        )
-    )
-
-    record_audit_log(
+    """Transition delivery status while strictly blocking unapproved dispatches."""
+    result = transition_delivery_status(
         db,
+        delivery_id=delivery_id,
+        new_status=payload.delivery_status,
+        status_note=sanitize_text(payload.status_note, 255),
+        progress_percent=payload.progress_percent,
         actor_user=current_user,
-        actor_role=current_user.role.name if current_user.role else "operator",
-        action=f"delivery_status_{payload.delivery_status}",
-        entity_type="delivery_order",
-        entity_id=order.id,
-        details={"progress": progress, "note": payload.status_note},
         ip_address=get_client_ip(request),
-        is_simulated=order.is_simulated,
     )
-    db.commit()
-    await ws_manager.broadcast("delivery_update", {"order_code": order.order_code, "delivery_status": order.delivery_status})
-    return {"id": order.id, "order_code": order.order_code, "delivery_status": order.delivery_status, "progress_percent": progress}
+    await ws_manager.broadcast(
+        "delivery_update",
+        {"order_code": result["order_code"], "delivery_status": result["delivery_status"]},
+    )
+    return result
 
 
-# --- Notifications & Audit Logs ---
 @router.get("/notifications")
 def list_notifications(
     include_simulated: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List operational notifications for the command center."""
     q = db.query(Notification)
     if not include_simulated:
         q = q.filter(Notification.is_simulated.is_(False))
@@ -370,7 +239,12 @@ def list_notifications(
 
 
 @router.patch("/notifications/{notification_id}/read")
-def mark_notification_read(notification_id: str, _user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def mark_notification_read(
+    notification_id: str,
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mark an operational notification as read."""
     notif = db.query(Notification).filter(Notification.id == notification_id).first()
     if notif:
         notif.is_read = True
@@ -383,6 +257,7 @@ def list_audit_logs(
     _admin: User = Depends(require_roles("super_admin", "emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
+    """Return immutable audit log entries for security and compliance review."""
     rows = db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(100).all()
     return [
         {
@@ -399,105 +274,21 @@ def list_audit_logs(
     ]
 
 
-# --- Analytics & Operational Report ---
 @router.get("/analytics/overview")
 def analytics_overview(
     include_simulated: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    inc_q = db.query(EmergencyIncident)
-    req_q = db.query(SupplyRequest)
-    inv_q = db.query(Inventory)
-    veh_q = db.query(Vehicle)
-    del_q = db.query(DeliveryOrder)
-    app_q = db.query(ApprovalRequest)
-    run_q = db.query(AgentRun)
-
-    if not include_simulated:
-        inc_q = inc_q.filter(EmergencyIncident.is_simulated.is_(False))
-        req_q = req_q.filter(SupplyRequest.is_simulated.is_(False))
-        inv_q = inv_q.filter(Inventory.is_simulated.is_(False))
-        veh_q = veh_q.filter(Vehicle.is_simulated.is_(False))
-        del_q = del_q.filter(DeliveryOrder.is_simulated.is_(False))
-        app_q = app_q.filter(ApprovalRequest.is_simulated.is_(False))
-        run_q = run_q.filter(AgentRun.is_simulated.is_(False))
-
-    incidents = inc_q.all()
-    requests = req_q.all()
-    inventories = inv_q.all()
-    vehicles = veh_q.all()
-    deliveries = del_q.all()
-    approvals = app_q.all()
-    runs = run_q.all()
-
-    total_req_qty = sum(r.required_quantity for r in requests)
-    total_alloc_qty = sum(r.allocated_quantity for r in requests)
-    fulfilled_reqs = sum(1 for r in requests if r.status in ("fulfilled", "allocated"))
-    unfulfilled_reqs = sum(1 for r in requests if r.allocated_quantity < r.required_quantity)
-    low_stock_items = sum(1 for i in inventories if (i.quantity - i.reserved_quantity) <= i.min_stock_level)
-    active_vehicles = sum(1 for v in vehicles if v.status in ("assigned", "in_transit"))
-    completed_deliveries = sum(1 for d in deliveries if d.delivery_status == "delivered")
-
-    # Category breakdown for charts
-    cat_stats: dict[str, dict[str, int]] = {}
-    for inv in inventories:
-        entry = cat_stats.setdefault(inv.category, {"available": 0, "reserved": 0, "requested": 0})
-        entry["available"] += max(0, inv.quantity - inv.reserved_quantity)
-        entry["reserved"] += inv.reserved_quantity
-    for req in requests:
-        entry = cat_stats.setdefault(req.supply_category, {"available": 0, "reserved": 0, "requested": 0})
-        entry["requested"] += req.required_quantity
-
-    # Agent stats from real AgentRun rows
-    agent_perf: dict[str, dict[str, float | int]] = {}
-    for run in runs:
-        a = agent_perf.setdefault(run.agent_name, {"runs": 0, "total_ms": 0, "avg_confidence": 0.0})
-        a["runs"] += 1
-        a["total_ms"] += run.execution_time_ms
-        a["avg_confidence"] += run.confidence
-
-    agent_chart = [
-        {
-            "agent": name.replace(" Agent", ""),
-            "runs": st["runs"],
-            "avg_ms": round(st["total_ms"] / st["runs"], 1),
-            "avg_confidence_pct": round((st["avg_confidence"] / st["runs"]) * 100.0, 1),
-        }
-        for name, st in agent_perf.items()
-    ]
-
-    return {
-        "kpis": {
-            "total_incidents": len(incidents),
-            "active_incidents": sum(1 for i in incidents if i.status not in ("resolved", "closed")),
-            "total_supply_requests": len(requests),
-            "fulfilled_requests": fulfilled_reqs,
-            "unfulfilled_requests": unfulfilled_reqs,
-            "requested_units": total_req_qty,
-            "allocated_units": total_alloc_qty,
-            "total_warehouses": db.query(Warehouse).filter(Warehouse.is_simulated.is_(False) if not include_simulated else True).count(),
-            "low_stock_warnings": low_stock_items,
-            "total_vehicles": len(vehicles),
-            "active_vehicles": active_vehicles,
-            "pending_approvals": sum(1 for a in approvals if a.status == "pending"),
-            "total_deliveries": len(deliveries),
-            "completed_deliveries": completed_deliveries,
-            "agent_executions": len(runs),
-        },
-        "supply_by_category": [{"category": k, **v} for k, v in cat_stats.items()],
-        "agent_statistics": agent_chart,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-    }
+    """Return live measured KPIs and Recharts datasets from database records."""
+    return compute_analytics_overview(db, include_simulated=include_simulated)
 
 
-# --- Flood Emergency Simulation Endpoints ---
 @router.get("/simulation/state")
 def get_simulation_state(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Return current flood simulation state, approvals, deliveries, and agent runs."""
     inc_id = SIMULATION_STATE.get("incident_id")
-    deliveries = []
-    approvals = []
-    runs = []
+    deliveries, approvals, runs = [], [], []
     if inc_id:
         deliveries = [
             {
@@ -537,6 +328,7 @@ def seed_simulation_endpoint(
     current_user: User = Depends(require_roles("emergency_coordinator", "field_responder")),
     db: Session = Depends(get_db),
 ):
+    """Seed isolated simulated flood emergency scenario data."""
     return seed_flood_scenario(db, actor_user=current_user)
 
 
@@ -545,11 +337,15 @@ async def start_simulation_endpoint(
     current_user: User = Depends(require_roles("emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
+    """Seed (if needed) and execute the 6-agent flood simulation workflow."""
     return await start_flood_simulation(db, actor_user=current_user)
 
 
 @router.post("/simulation/pause")
 def pause_simulation(_user: User = Depends(require_roles("emergency_coordinator"))):
+    """Pause simulated delivery progression."""
+    from datetime import datetime, timezone
+
     SIMULATION_STATE["status"] = "paused"
     SIMULATION_STATE["last_updated"] = datetime.now(timezone.utc).isoformat()
     return {"simulation_state": SIMULATION_STATE}
@@ -557,6 +353,9 @@ def pause_simulation(_user: User = Depends(require_roles("emergency_coordinator"
 
 @router.post("/simulation/resume")
 def resume_simulation(_user: User = Depends(require_roles("emergency_coordinator"))):
+    """Resume a paused flood simulation."""
+    from datetime import datetime, timezone
+
     if SIMULATION_STATE.get("status") == "paused":
         SIMULATION_STATE["status"] = "running"
     SIMULATION_STATE["last_updated"] = datetime.now(timezone.utc).isoformat()
@@ -568,6 +367,7 @@ async def advance_simulation_endpoint(
     _user: User = Depends(require_roles("emergency_coordinator", "logistics_operator")),
     db: Session = Depends(get_db),
 ):
+    """Advance approved simulated relief convoys along their corridors."""
     return await advance_simulation_deliveries(db)
 
 
@@ -576,11 +376,15 @@ def reset_simulation_endpoint(
     _user: User = Depends(require_roles("emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
+    """Reset simulated records while preserving real operational data."""
     return reset_simulation_data(db)
 
 
 @router.get("/simulation/report")
 def get_simulation_report(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Generate the final labelled simulated operational response report."""
+    from datetime import datetime, timezone
+
     inc = db.query(EmergencyIncident).filter(EmergencyIncident.is_simulated.is_(True)).first()
     if not inc:
         raise HTTPException(status_code=404, detail="No active simulation scenario found")

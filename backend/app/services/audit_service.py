@@ -1,7 +1,10 @@
+import logging
 from typing import Any, Dict, List, Optional, Set
 from fastapi import WebSocket
 from sqlalchemy.orm import Session
 from app.models.db_models import AuditLog, Notification, User
+
+logger = logging.getLogger(__name__)
 
 
 class ConnectionManager:
@@ -23,7 +26,8 @@ class ConnectionManager:
         for conn in list(self.active_connections):
             try:
                 await conn.send_json(message)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Pruning disconnected WebSocket client (%s)", type(exc).__name__)
                 stale.append(conn)
         for conn in stale:
             self.active_connections.discard(conn)

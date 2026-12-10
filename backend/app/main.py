@@ -10,12 +10,14 @@ from app.api.auth_router import router as auth_router
 from app.api.incidents_router import router as incidents_router
 from app.api.operations_router import router as operations_router
 from app.core.config import get_settings
+from app.core.logging_config import configure_logging
 from app.database.seed import seed_database
 from app.database.session import Base, SessionLocal, engine
 from app.security.guardrails import InMemoryRateLimitMiddleware
 from app.services.audit_service import ws_manager
 
 settings = get_settings()
+configure_logging("DEBUG" if settings.DEBUG else "INFO")
 
 
 @asynccontextmanager
