@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Activity, Plus } from "lucide-react";
 import { Badge, severityVariant } from "../components/ui/Badge";
+import { AlertBanner } from "../components/ui/Feedback";
 import { apiRequest } from "../services/api";
 import type { EmergencyIncident, SupplyRequest } from "../types";
 
@@ -67,8 +68,8 @@ export function RequestsPage() {
         </p>
       </div>
 
-      {msg && <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">{msg}</div>}
-      {error && <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">{error}</div>}
+      <AlertBanner tone="success" message={msg} />
+      <AlertBanner tone="error" message={error} />
 
       <form onSubmit={handleSubmit} className="glass-panel rounded-2xl p-5 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
         <div>

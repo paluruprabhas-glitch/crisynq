@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { AlertTriangle, Layers, Navigation, ShieldAlert } from "lucide-react";
+import { AlertTriangle, Layers, Navigation } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
+import { AlertBanner } from "../components/ui/Feedback";
 import { apiRequest } from "../services/api";
 import type { EmergencyIncident, RouteOption, Supplier, Vehicle, Warehouse } from "../types";
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export function MapPage() {
   const mapContainer = useRef<HTMLDivElement>(null);
@@ -89,7 +99,7 @@ export function MapPage() {
           .setLngLat([inc.longitude, inc.latitude])
           .setPopup(
             new maplibregl.Popup({ offset: 15 }).setHTML(
-              `<div style="color:#0f172a;font-size:12px;"><strong>${inc.title}</strong><br/>Severity: ${inc.severity}<br/>Hazard: Reported Incident</div>`
+              `<div style="color:#0f172a;font-size:12px;"><strong>${escapeHtml(inc.title)}</strong><br/>Severity: ${escapeHtml(inc.severity)}<br/>Hazard: Reported Incident</div>`
             )
           )
           .addTo(map);
@@ -107,7 +117,7 @@ export function MapPage() {
             .setLngLat([loc.longitude, loc.latitude])
             .setPopup(
               new maplibregl.Popup({ offset: 12 }).setHTML(
-                `<div style="color:#0f172a;font-size:12px;"><strong>${loc.name}</strong><br/>Classification: ${loc.hazard_classification}<br/>Pop: ${loc.affected_population}</div>`
+                `<div style="color:#0f172a;font-size:12px;"><strong>${escapeHtml(loc.name)}</strong><br/>Classification: ${escapeHtml(loc.hazard_classification)}<br/>Pop: ${loc.affected_population}</div>`
               )
             )
             .addTo(map);
@@ -122,7 +132,7 @@ export function MapPage() {
           .setLngLat([wh.longitude, wh.latitude])
           .setPopup(
             new maplibregl.Popup({ offset: 12 }).setHTML(
-              `<div style="color:#0f172a;font-size:12px;"><strong>${wh.name}</strong><br/>Code: ${wh.code}</div>`
+              `<div style="color:#0f172a;font-size:12px;"><strong>${escapeHtml(wh.name)}</strong><br/>Code: ${escapeHtml(wh.code)}</div>`
             )
           )
           .addTo(map);
@@ -136,7 +146,7 @@ export function MapPage() {
           .setLngLat([sup.longitude, sup.latitude])
           .setPopup(
             new maplibregl.Popup({ offset: 12 }).setHTML(
-              `<div style="color:#0f172a;font-size:12px;"><strong>${sup.name}</strong><br/>Supplier (${sup.availability_status})</div>`
+              `<div style="color:#0f172a;font-size:12px;"><strong>${escapeHtml(sup.name)}</strong><br/>Supplier (${escapeHtml(sup.availability_status)})</div>`
             )
           )
           .addTo(map);
@@ -150,7 +160,7 @@ export function MapPage() {
           .setLngLat([veh.longitude, veh.latitude])
           .setPopup(
             new maplibregl.Popup({ offset: 12 }).setHTML(
-              `<div style="color:#0f172a;font-size:12px;"><strong>${veh.vehicle_code}</strong> (${veh.status})<br/>${
+              `<div style="color:#0f172a;font-size:12px;"><strong>${escapeHtml(veh.vehicle_code)}</strong> (${escapeHtml(veh.status)})<br/>${
                 veh.gps_is_simulated ? "<em>[SIMULATED GPS FEED]</em>" : "Live GPS"
               }</div>`
             )
@@ -185,13 +195,10 @@ export function MapPage() {
         </label>
       </div>
 
-      {/* Explicit Route Safety Policy Banner */}
-      <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 flex items-center gap-3 text-xs text-amber-200">
-        <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />
-        <span>
-          Safety Policy: Candidate routes from OSRM or geometric estimators are NEVER marked verified safe without authoritative field reconnaissance confirmation. Vehicle markers show [SIMULATED GPS FEED].
-        </span>
-      </div>
+      <AlertBanner
+        tone="warning"
+        message="Safety Policy: Candidate routes from OSRM or geometric estimators are NEVER marked verified safe without authoritative field reconnaissance confirmation. Vehicle markers show [SIMULATED GPS FEED]."
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="lg:col-span-2 glass-panel rounded-2xl overflow-hidden relative h-[520px]">

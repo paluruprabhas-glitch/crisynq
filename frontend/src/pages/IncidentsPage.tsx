@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertTriangle, Bot, Plus, Search } from "lucide-react";
 import { Badge, severityVariant } from "../components/ui/Badge";
+import { AlertBanner } from "../components/ui/Feedback";
 import { apiRequest } from "../services/api";
 import type { EmergencyIncident } from "../types";
 
@@ -111,8 +112,8 @@ export function IncidentsPage() {
         </button>
       </div>
 
-      {feedback && <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">{feedback}</div>}
-      {error && <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">{error}</div>}
+      <AlertBanner tone="success" message={feedback} />
+      <AlertBanner tone="error" message={error} />
 
       {showForm && (
         <form onSubmit={handleCreate} className="glass-panel rounded-2xl p-6 grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -10,6 +10,7 @@ import {
   Truck,
 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
+import { AlertBanner } from "../components/ui/Feedback";
 import { apiRequest } from "../services/api";
 
 interface SimStateResponse {
@@ -162,8 +163,8 @@ export function SimulationPage() {
         </button>
       </div>
 
-      {msg && <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">{msg}</div>}
-      {error && <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">{error}</div>}
+      <AlertBanner tone="success" message={msg} />
+      <AlertBanner tone="error" message={error} />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Agent Swarm Runs */}

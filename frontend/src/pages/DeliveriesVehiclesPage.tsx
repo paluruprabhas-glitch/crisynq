@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, Truck } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
+import { AlertBanner } from "../components/ui/Feedback";
 import { apiRequest } from "../services/api";
 import type { DeliveryOrder, Vehicle } from "../types";
 
@@ -58,8 +59,8 @@ export function DeliveriesVehiclesPage() {
         </label>
       </div>
 
-      {msg && <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">{msg}</div>}
-      {error && <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">{error}</div>}
+      <AlertBanner tone="success" message={msg} />
+      <AlertBanner tone="error" message={error} />
 
       {/* Delivery Orders */}
       <div className="glass-panel rounded-2xl p-5 space-y-4">

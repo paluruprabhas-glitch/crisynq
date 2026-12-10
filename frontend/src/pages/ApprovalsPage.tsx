@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, ShieldAlert, XCircle } from "lucide-react";
+import { CheckCircle2, XCircle } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
+import { AlertBanner } from "../components/ui/Feedback";
 import { apiRequest } from "../services/api";
 import type { ApprovalRequest } from "../types";
 
@@ -50,13 +51,13 @@ export function ApprovalsPage() {
         </label>
       </div>
 
-      <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-2.5 flex items-center gap-3 text-xs text-cyan-200">
-        <ShieldAlert className="w-4 h-4 shrink-0 text-cyan-400" />
-        Autonomous vehicle dispatch is disabled by policy. Approving a dispatch order executes a transactional database inventory reservation.
-      </div>
+      <AlertBanner
+        tone="info"
+        message="Autonomous vehicle dispatch is disabled by policy. Approving a dispatch order executes a transactional database inventory reservation."
+      />
 
-      {feedback && <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">{feedback}</div>}
-      {error && <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">{error}</div>}
+      <AlertBanner tone="success" message={feedback} />
+      <AlertBanner tone="error" message={error} />
 
       <div className="space-y-4">
         {approvals.length === 0 ? (

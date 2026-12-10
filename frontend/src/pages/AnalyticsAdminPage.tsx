@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Download, ShieldCheck, UserCheck, Users } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Badge } from "../components/ui/Badge";
+import { AlertBanner } from "../components/ui/Feedback";
 import { useAuth } from "../context/AuthContext";
 import { apiRequest } from "../services/api";
 import type { User } from "../types";
@@ -90,11 +91,16 @@ export function AdminAuditPage() {
   const { user } = useAuth();
   const [logs, setLogs] = useState<Array<{ id: string; actor_role: string; action: string; entity_type: string; entity_id: string; details: Record<string, unknown>; created_at: string }>>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    apiRequest<typeof logs>("/api/audit-logs").then(setLogs).catch(() => {});
+    apiRequest<typeof logs>("/api/audit-logs")
+      .then(setLogs)
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load audit logs"));
     if (user?.role === "super_admin") {
-      apiRequest<User[]>("/api/auth/users").then(setUsers).catch(() => {});
+      apiRequest<User[]>("/api/auth/users")
+        .then(setUsers)
+        .catch((err) => setError(err instanceof Error ? err.message : "Failed to load users"));
     }
   }, [user]);
 
@@ -104,6 +110,7 @@ export function AdminAuditPage() {
         <h1 className="font-display text-2xl font-bold text-white">Security, Users & Audit Logs</h1>
         <p className="text-sm text-slate-400">Immutable operational audit history and RBAC user roster.</p>
       </div>
+      <AlertBanner tone="error" message={error} />
 
       {users.length > 0 && (
         <div className="glass-panel rounded-2xl p-5">

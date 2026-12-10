@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+
 from app.database.session import get_db
 from app.integrations.routing_client import compute_candidate_routes
 from app.integrations.weather_client import fetch_weather_observation
@@ -28,22 +28,22 @@ from app.schemas.api_schemas import (
 )
 from app.security.auth import get_client_ip, get_current_user, require_roles
 from app.security.guardrails import sanitize_text
-from app.services.audit_service import create_notification, record_audit_log
+from app.services.audit_service import create_notification
+from app.services.inventory_service import add_or_increment_inventory, adjust_inventory_quantity
 
 router = APIRouter(prefix="/api", tags=["Supply Chain, Weather, Vehicles & Routes"])
 
 
-# --- Warehouses & Inventory ---
 @router.get("/warehouses")
 def list_warehouses(
     include_simulated: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List operational and (optionally) simulated regional warehouses."""
     q = db.query(Warehouse)
     if not include_simulated:
         q = q.filter(Warehouse.is_simulated.is_(False))
-    rows = q.order_by(Warehouse.name).all()
     return [
         {
             "id": w.id,
@@ -56,7 +56,7 @@ def list_warehouses(
             "status": w.status,
             "is_simulated": w.is_simulated,
         }
-        for w in rows
+        for w in q.order_by(Warehouse.name).all()
     ]
 
 
@@ -68,6 +68,7 @@ def list_inventory(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List inventory stock levels with free unreserved quantities and low-stock flags."""
     q = db.query(Inventory)
     if not include_simulated:
         q = q.filter(Inventory.is_simulated.is_(False))
@@ -104,57 +105,18 @@ def add_inventory_item(
     current_user: User = Depends(require_roles("warehouse_manager", "emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
-    wh = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
-    if not wh:
-        raise HTTPException(status_code=404, detail="Warehouse not found")
-
-    existing = (
-        db.query(Inventory)
-        .filter(
-            Inventory.warehouse_id == payload.warehouse_id,
-            Inventory.category == payload.category,
-            Inventory.item_name == sanitize_text(payload.item_name, 150),
-        )
-        .first()
-    )
-    if existing:
-        existing.quantity += payload.quantity
-        existing.last_updated_at = datetime.now(timezone.utc)
-        item = existing
-    else:
-        item = Inventory(
-            warehouse_id=payload.warehouse_id,
-            item_name=sanitize_text(payload.item_name, 150),
-            category=payload.category,
-            quantity=payload.quantity,
-            reserved_quantity=0,
-            unit=sanitize_text(payload.unit, 40),
-            min_stock_level=payload.min_stock_level,
-            is_simulated=wh.is_simulated,
-        )
-        db.add(item)
-    db.flush()
-    record_audit_log(
+    """Add or top up inventory in a regional warehouse."""
+    return add_or_increment_inventory(
         db,
+        warehouse_id=payload.warehouse_id,
+        item_name=payload.item_name,
+        category=payload.category,
+        quantity=payload.quantity,
+        unit=payload.unit,
+        min_stock_level=payload.min_stock_level,
         actor_user=current_user,
-        actor_role=current_user.role.name if current_user.role else "warehouse_manager",
-        action="inventory_added",
-        entity_type="inventory",
-        entity_id=item.id,
-        details={"quantity": payload.quantity, "category": payload.category},
         ip_address=get_client_ip(request),
     )
-    db.commit()
-    db.refresh(item)
-    return {
-        "id": item.id,
-        "warehouse_id": item.warehouse_id,
-        "item_name": item.item_name,
-        "category": item.category,
-        "quantity": item.quantity,
-        "reserved_quantity": item.reserved_quantity,
-        "available_quantity": max(0, item.quantity - item.reserved_quantity),
-    }
 
 
 @router.patch("/inventory/{inventory_id}/adjust")
@@ -165,61 +127,27 @@ def adjust_inventory(
     current_user: User = Depends(require_roles("warehouse_manager")),
     db: Session = Depends(get_db),
 ):
-    item = db.query(Inventory).filter(Inventory.id == inventory_id).first()
-    if not item:
-        raise HTTPException(status_code=404, detail="Inventory item not found")
-
-    new_qty = item.quantity + payload.delta_quantity
-    if new_qty < 0 or new_qty < item.reserved_quantity:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Cannot reduce stock below zero or reserved quantity ({item.reserved_quantity}).",
-        )
-
-    item.quantity = new_qty
-    item.last_updated_at = datetime.now(timezone.utc)
-    if (item.quantity - item.reserved_quantity) <= item.min_stock_level:
-        create_notification(
-            db,
-            category="inventory_shortage",
-            severity="warning",
-            title=f"Low Stock Warning: {item.item_name}",
-            message=f"Available quantity ({item.quantity - item.reserved_quantity}) is at or below minimum threshold ({item.min_stock_level}).",
-            target_role="warehouse_manager",
-            related_entity_type="inventory",
-            related_entity_id=item.id,
-        )
-    record_audit_log(
+    """Safely adjust warehouse stock while blocking negative or below-reserved levels."""
+    return adjust_inventory_quantity(
         db,
+        inventory_id=inventory_id,
+        delta_quantity=payload.delta_quantity,
+        reason=payload.reason,
         actor_user=current_user,
-        actor_role=current_user.role.name if current_user.role else "warehouse_manager",
-        action="inventory_adjusted",
-        entity_type="inventory",
-        entity_id=item.id,
-        details={"delta": payload.delta_quantity, "new_quantity": new_qty, "reason": payload.reason},
         ip_address=get_client_ip(request),
     )
-    db.commit()
-    db.refresh(item)
-    return {
-        "id": item.id,
-        "quantity": item.quantity,
-        "reserved_quantity": item.reserved_quantity,
-        "available_quantity": item.quantity - item.reserved_quantity,
-    }
 
 
-# --- Suppliers ---
 @router.get("/suppliers")
 def list_suppliers(
     include_simulated: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List regional relief suppliers and daily capacity."""
     q = db.query(Supplier)
     if not include_simulated:
         q = q.filter(Supplier.is_simulated.is_(False))
-    rows = q.order_by(Supplier.name).all()
     return [
         {
             "id": s.id,
@@ -235,7 +163,7 @@ def list_suppliers(
             "availability_status": s.availability_status,
             "is_simulated": s.is_simulated,
         }
-        for s in rows
+        for s in q.order_by(Supplier.name).all()
     ]
 
 
@@ -245,6 +173,7 @@ def create_supplier(
     _user: User = Depends(require_roles("warehouse_manager", "emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
+    """Register a regional backup relief supplier."""
     sup = Supplier(
         name=sanitize_text(payload.name, 180),
         location_name=sanitize_text(payload.location_name, 200),
@@ -262,17 +191,16 @@ def create_supplier(
     return {"id": sup.id, "name": sup.name}
 
 
-# --- Vehicles ---
 @router.get("/vehicles")
 def list_vehicles(
     include_simulated: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List relief fleet vehicles with capacity and simulated GPS status."""
     q = db.query(Vehicle)
     if not include_simulated:
         q = q.filter(Vehicle.is_simulated.is_(False))
-    rows = q.order_by(Vehicle.vehicle_code).all()
     return [
         {
             "id": v.id,
@@ -289,7 +217,7 @@ def list_vehicles(
             "gps_is_simulated": v.gps_is_simulated,
             "updated_at": v.updated_at.isoformat() if v.updated_at else None,
         }
-        for v in rows
+        for v in q.order_by(Vehicle.vehicle_code).all()
     ]
 
 
@@ -299,6 +227,7 @@ def create_vehicle(
     _user: User = Depends(require_roles("logistics_operator", "emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
+    """Register a new relief vehicle in the fleet."""
     if db.query(Vehicle).filter(Vehicle.vehicle_code == payload.vehicle_code).first():
         raise HTTPException(status_code=409, detail="Vehicle code already exists")
     veh = Vehicle(
@@ -326,6 +255,7 @@ def update_vehicle_location(
     _user: User = Depends(require_roles("logistics_operator")),
     db: Session = Depends(get_db),
 ):
+    """Update a vehicle's reported coordinates and operational availability."""
     veh = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
     if not veh:
         raise HTTPException(status_code=404, detail="Vehicle not found")
@@ -339,7 +269,6 @@ def update_vehicle_location(
     return {"id": veh.id, "status": veh.status, "gps_is_simulated": veh.gps_is_simulated}
 
 
-# --- Supply Requests ---
 @router.get("/requests")
 def list_supply_requests(
     include_simulated: bool = False,
@@ -347,6 +276,7 @@ def list_supply_requests(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List emergency supply requests ordered by priority score."""
     q = db.query(SupplyRequest)
     if not include_simulated:
         q = q.filter(SupplyRequest.is_simulated.is_(False))
@@ -381,6 +311,7 @@ def create_supply_request(
     current_user: User = Depends(require_roles("field_responder", "emergency_coordinator")),
     db: Session = Depends(get_db),
 ):
+    """Submit a new emergency supply request and compute transparent priority ranking."""
     inc = db.query(EmergencyIncident).filter(EmergencyIncident.id == payload.incident_id).first()
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found")
@@ -423,13 +354,13 @@ def create_supply_request(
     }
 
 
-# --- Weather Monitoring ---
 @router.get("/weather")
 def list_weather_observations(
     include_simulated: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List recent meteorological observations and risk warnings."""
     q = db.query(WeatherObservation)
     if not include_simulated:
         q = q.filter(WeatherObservation.is_simulated.is_(False))
@@ -462,6 +393,7 @@ async def fetch_live_or_demo_weather(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Fetch live weather telemetry (or labelled demo fallback) and persist the observation."""
     obs = await fetch_weather_observation(
         location_name=sanitize_text(payload.location_name, 200),
         latitude=payload.latitude,
@@ -489,7 +421,6 @@ async def fetch_live_or_demo_weather(
     return {"id": row.id, **obs}
 
 
-# --- Routes & Map GeoJSON Feed ---
 @router.get("/routes")
 def list_routes(
     incident_id: Optional[str] = None,
@@ -497,6 +428,7 @@ def list_routes(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """List candidate delivery corridors with safety status and freshness metadata."""
     q = db.query(RouteOption)
     if incident_id:
         q = q.filter(RouteOption.incident_id == incident_id)
@@ -534,6 +466,7 @@ async def compare_custom_route(
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Compare candidate routes from a warehouse to a destination without persisting."""
     wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
     if not wh:
         raise HTTPException(status_code=404, detail="Warehouse not found")
