@@ -1,6 +1,7 @@
 import os
 import sys
 from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 # Ensure backend/app is importable and use an isolated test SQLite DB

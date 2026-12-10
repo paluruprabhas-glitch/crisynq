@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+
 from app.database.session import get_db
 from app.models.db_models import AffectedLocation, EmergencyIncident, User
 from app.schemas.api_schemas import IncidentCreate, IncidentUpdate

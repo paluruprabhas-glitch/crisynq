@@ -1,13 +1,15 @@
-from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import logging
 import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
+
 from app.core.config import get_settings
 from app.database.session import get_db
 from app.models.db_models import Role, User

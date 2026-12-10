@@ -1,6 +1,8 @@
-from typing import Any, Dict, List
 import uuid
+from typing import Any, Dict, List
+
 from sqlalchemy.orm import Session
+
 from app.agents.agent_base import BaseAgentResult, Timer
 from app.integrations.routing_client import compute_candidate_routes
 from app.models.db_models import RouteOption, Warehouse

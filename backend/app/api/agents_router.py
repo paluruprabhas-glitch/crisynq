@@ -1,4 +1,6 @@
+from datetime import datetime, timezone
 from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
@@ -344,8 +346,6 @@ async def start_simulation_endpoint(
 @router.post("/simulation/pause")
 def pause_simulation(_user: User = Depends(require_roles("emergency_coordinator"))):
     """Pause simulated delivery progression."""
-    from datetime import datetime, timezone
-
     SIMULATION_STATE["status"] = "paused"
     SIMULATION_STATE["last_updated"] = datetime.now(timezone.utc).isoformat()
     return {"simulation_state": SIMULATION_STATE}
@@ -354,8 +354,6 @@ def pause_simulation(_user: User = Depends(require_roles("emergency_coordinator"
 @router.post("/simulation/resume")
 def resume_simulation(_user: User = Depends(require_roles("emergency_coordinator"))):
     """Resume a paused flood simulation."""
-    from datetime import datetime, timezone
-
     if SIMULATION_STATE.get("status") == "paused":
         SIMULATION_STATE["status"] = "running"
     SIMULATION_STATE["last_updated"] = datetime.now(timezone.utc).isoformat()
@@ -383,8 +381,6 @@ def reset_simulation_endpoint(
 @router.get("/simulation/report")
 def get_simulation_report(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Generate the final labelled simulated operational response report."""
-    from datetime import datetime, timezone
-
     inc = db.query(EmergencyIncident).filter(EmergencyIncident.is_simulated.is_(True)).first()
     if not inc:
         raise HTTPException(status_code=404, detail="No active simulation scenario found")

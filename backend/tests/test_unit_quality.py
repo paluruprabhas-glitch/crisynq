@@ -9,6 +9,7 @@ if str(BACKEND_ROOT) not in sys.path:
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{(BACKEND_ROOT / 'test_crisynq_e2e.db').as_posix()}")
 
 from fastapi.testclient import TestClient  # noqa: E402
+
 from app.integrations.routing_client import compute_candidate_routes, haversine_km  # noqa: E402
 from app.integrations.weather_client import fetch_weather_observation  # noqa: E402
 from app.main import app  # noqa: E402

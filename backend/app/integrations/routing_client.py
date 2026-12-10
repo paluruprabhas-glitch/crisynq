@@ -1,8 +1,10 @@
-from datetime import datetime, timezone
 import logging
 import math
+from datetime import datetime, timezone
 from typing import Any, Dict, List
+
 import httpx
+
 from app.core.config import get_settings
 
 settings = get_settings()

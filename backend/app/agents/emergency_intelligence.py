@@ -1,7 +1,7 @@
 from typing import Any, Dict, List
+
 from app.agents.agent_base import BaseAgentResult, Timer
 from app.integrations.gemini_client import invoke_gemini_json
-
 
 SEVERITY_CRITERIA = {
     "critical": "Population >= 5,000 OR severe infrastructure collapse/multi-zone isolation.",

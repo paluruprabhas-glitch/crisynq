@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
-from ortools.linear_solver import pywraplp
-from app.integrations.routing_client import haversine_km
 
+from ortools.linear_solver import pywraplp
+
+from app.integrations.routing_client import haversine_km
 
 URGENCY_WEIGHTS: Dict[str, float] = {
     "critical": 4.0,

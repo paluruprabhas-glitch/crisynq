@@ -1,7 +1,9 @@
-from datetime import datetime, timezone
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List
+
 from sqlalchemy.orm import Session
+
 from app.models.db_models import (
     AffectedLocation,
     AgentMessage,
@@ -25,10 +27,8 @@ from app.orchestrator.workflow import execute_emergency_orchestration
 from app.services.audit_service import record_audit_log, ws_manager
 from app.services.delivery_service import consume_reserved_inventory_for_order
 
-
-# In-memory lightweight simulation state controller (paused / running / step tracking)
 SIMULATION_STATE: Dict[str, Any] = {
-    "status": "idle",  # idle | running | paused | awaiting_approval | in_transit | completed
+    "status": "idle",
     "session_id": None,
     "incident_id": None,
     "workflow_run_id": None,
@@ -44,21 +44,26 @@ def reset_simulation_data(db: Session) -> Dict[str, Any]:
             db.query(DeliveryOrder.id).filter(DeliveryOrder.is_simulated.is_(True))
         )
     ).delete(synchronize_session=False)
-    db.query(ApprovalRequest).filter(ApprovalRequest.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(DeliveryOrder).filter(DeliveryOrder.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(ResourceAllocation).filter(ResourceAllocation.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(RouteOption).filter(RouteOption.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(AgentMessage).filter(AgentMessage.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(AgentRun).filter(AgentRun.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(SupplyRequest).filter(SupplyRequest.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(WeatherObservation).filter(WeatherObservation.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(AffectedLocation).filter(AffectedLocation.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(EmergencyIncident).filter(EmergencyIncident.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(Vehicle).filter(Vehicle.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(Inventory).filter(Inventory.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(Supplier).filter(Supplier.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(Warehouse).filter(Warehouse.is_simulated.is_(True)).delete(synchronize_session=False)
-    db.query(Notification).filter(Notification.is_simulated.is_(True)).delete(synchronize_session=False)
+
+    sim_models = [
+        ApprovalRequest,
+        DeliveryOrder,
+        ResourceAllocation,
+        RouteOption,
+        AgentMessage,
+        AgentRun,
+        SupplyRequest,
+        WeatherObservation,
+        AffectedLocation,
+        EmergencyIncident,
+        Vehicle,
+        Inventory,
+        Supplier,
+        Warehouse,
+        Notification,
+    ]
+    for model in sim_models:
+        db.query(model).filter(model.is_simulated.is_(True)).delete(synchronize_session=False)
     db.commit()
 
     SIMULATION_STATE.update(
@@ -74,50 +79,43 @@ def reset_simulation_data(db: Session) -> Dict[str, Any]:
     return {"status": "reset", "simulation_state": SIMULATION_STATE}
 
 
-def seed_flood_scenario(db: Session, actor_user: User | None = None) -> Dict[str, Any]:
-    """
-    Create the complete labelled Flood Simulation Scenario:
-    - 1 severe flood incident across 3 affected locations
-    - 3 simulated warehouses with varying inventory (food packets, drinking water, medical kits, blankets)
-    - 5 simulated relief vehicles
-    - Multiple supply requests & reported road disruptions
-    """
-    reset_simulation_data(db)
-    session_id = f"SIM-FLOOD-{uuid.uuid4().hex[:8].upper()}"
-
-    wh1 = Warehouse(
-        name="[SIM] Delta North Hub",
-        code=f"SIM-WH1-{session_id[-4:]}",
-        location_name="North Basin Logistics Depot (Simulated)",
-        latitude=13.1520,
-        longitude=80.2410,
-        capacity_units=15000,
-        status="operational",
-        is_simulated=True,
-    )
-    wh2 = Warehouse(
-        name="[SIM] Central Highland Depot",
-        code=f"SIM-WH2-{session_id[-4:]}",
-        location_name="West Elevation Staging Hub (Simulated)",
-        latitude=13.0350,
-        longitude=80.1450,
-        capacity_units=18000,
-        status="operational",
-        is_simulated=True,
-    )
-    wh3 = Warehouse(
-        name="[SIM] South Coastal Reserve",
-        code=f"SIM-WH3-{session_id[-4:]}",
-        location_name="South Bypass Relief Yard (Simulated)",
-        latitude=12.9050,
-        longitude=80.2120,
-        capacity_units=12000,
-        status="operational",
-        is_simulated=True,
-    )
-    db.add_all([wh1, wh2, wh3])
+def _create_sim_warehouses_and_stock(db: Session, session_id: str) -> List[Warehouse]:
+    whs = [
+        Warehouse(
+            name="[SIM] Delta North Hub",
+            code=f"SIM-WH1-{session_id[-4:]}",
+            location_name="North Basin Logistics Depot (Simulated)",
+            latitude=13.1520,
+            longitude=80.2410,
+            capacity_units=15000,
+            status="operational",
+            is_simulated=True,
+        ),
+        Warehouse(
+            name="[SIM] Central Highland Depot",
+            code=f"SIM-WH2-{session_id[-4:]}",
+            location_name="West Elevation Staging Hub (Simulated)",
+            latitude=13.0350,
+            longitude=80.1450,
+            capacity_units=18000,
+            status="operational",
+            is_simulated=True,
+        ),
+        Warehouse(
+            name="[SIM] South Coastal Reserve",
+            code=f"SIM-WH3-{session_id[-4:]}",
+            location_name="South Bypass Relief Yard (Simulated)",
+            latitude=12.9050,
+            longitude=80.2120,
+            capacity_units=12000,
+            status="operational",
+            is_simulated=True,
+        ),
+    ]
+    db.add_all(whs)
     db.flush()
 
+    wh1, wh2, wh3 = whs
     sim_inventory = [
         (wh1.id, "[SIM] Drinking Water (10L)", "drinking_water", 1100, "litres", 150),
         (wh1.id, "[SIM] Emergency Food Packets", "food_packets", 900, "packs", 120),
@@ -145,7 +143,6 @@ def seed_flood_scenario(db: Session, actor_user: User | None = None) -> Dict[str
                 is_simulated=True,
             )
         )
-
     db.add(
         Supplier(
             name="[SIM] Regional Flood Relief Suppliers Co.",
@@ -161,7 +158,11 @@ def seed_flood_scenario(db: Session, actor_user: User | None = None) -> Dict[str
             is_simulated=True,
         )
     )
+    return whs
 
+
+def _create_sim_vehicles(db: Session, whs: List[Warehouse]) -> None:
+    wh1, wh2, wh3 = whs
     sim_vehicles = [
         ("SIM-TRK-01", "Heavy Flood Convoy 4x4", 1200, wh1.id, "[SIM] Delta North Hub", 13.1520, 80.2410),
         ("SIM-TRK-02", "High-Clearance Carrier", 950, wh2.id, "[SIM] Central Highland Depot", 13.0350, 80.1450),
@@ -186,6 +187,8 @@ def seed_flood_scenario(db: Session, actor_user: User | None = None) -> Dict[str
             )
         )
 
+
+def _create_sim_incident_and_requests(db: Session, session_id: str, actor_user: User | None) -> EmergencyIncident:
     incident = EmergencyIncident(
         title="[SIMULATION] Severe Cyclone-Induced Urban Flood (3 Zones)",
         disaster_type="flood",
@@ -256,6 +259,17 @@ def seed_flood_scenario(db: Session, actor_user: User | None = None) -> Dict[str
                 is_simulated=True,
             )
         )
+    return incident
+
+
+def seed_flood_scenario(db: Session, actor_user: User | None = None) -> Dict[str, Any]:
+    """Seed the complete labelled 3-zone Flood Simulation Scenario."""
+    reset_simulation_data(db)
+    session_id = f"SIM-FLOOD-{uuid.uuid4().hex[:8].upper()}"
+
+    whs = _create_sim_warehouses_and_stock(db, session_id)
+    _create_sim_vehicles(db, whs)
+    incident = _create_sim_incident_and_requests(db, session_id, actor_user)
 
     record_audit_log(
         db,
@@ -279,14 +293,11 @@ def seed_flood_scenario(db: Session, actor_user: User | None = None) -> Dict[str
             "last_updated": datetime.now(timezone.utc).isoformat(),
         }
     )
-    return {
-        "session_id": session_id,
-        "incident_id": incident.id,
-        "simulation_state": SIMULATION_STATE,
-    }
+    return {"session_id": session_id, "incident_id": incident.id, "simulation_state": SIMULATION_STATE}
 
 
 async def start_flood_simulation(db: Session, actor_user: User | None = None) -> Dict[str, Any]:
+    """Start or re-run the flood emergency simulation and 6-agent orchestration."""
     if not SIMULATION_STATE.get("incident_id"):
         seed_flood_scenario(db, actor_user=actor_user)
 
@@ -308,18 +319,66 @@ async def start_flood_simulation(db: Session, actor_user: User | None = None) ->
             "last_updated": datetime.now(timezone.utc).isoformat(),
         }
     )
+    return {"simulation_state": SIMULATION_STATE, "orchestration": orch_result}
+
+
+def _step_single_sim_delivery(db: Session, order: DeliveryOrder) -> Dict[str, Any]:
+    """Advance one approved simulated delivery order along interpolated route coordinates."""
+    wh = db.query(Warehouse).filter(Warehouse.id == order.warehouse_id).first()
+    orig_lat = wh.latitude if wh else order.destination_lat
+    orig_lng = wh.longitude if wh else order.destination_lng
+    last_track = (
+        db.query(DeliveryTracking)
+        .filter(DeliveryTracking.delivery_order_id == order.id)
+        .order_by(DeliveryTracking.recorded_at.desc())
+        .first()
+    )
+    next_pct = min(100.0, (last_track.progress_percent if last_track else 0.0) + 35.0)
+    frac = next_pct / 100.0
+    new_lat = round(orig_lat + (order.destination_lat - orig_lat) * frac, 5)
+    new_lng = round(orig_lng + (order.destination_lng - orig_lng) * frac, 5)
+
+    veh = db.query(Vehicle).filter(Vehicle.id == order.vehicle_id).first() if order.vehicle_id else None
+    if next_pct >= 100.0:
+        order.delivery_status = "delivered"
+        note = "[SIMULATED GPS] Relief convoy arrived at destination & confirmed receipt."
+        if veh:
+            veh.latitude, veh.longitude = new_lat, new_lng
+            veh.status, veh.availability = "idle", True
+            veh.current_location_name = order.destination_name
+        consume_reserved_inventory_for_order(db, order)
+    elif next_pct >= 35.0:
+        order.delivery_status = "in_transit"
+        note = f"[SIMULATED GPS] Convoy in transit ({int(next_pct)}% complete)."
+        if veh:
+            veh.latitude, veh.longitude, veh.status = new_lat, new_lng, "in_transit"
+    else:
+        order.delivery_status = "dispatched"
+        note = "[SIMULATED GPS] Convoy departed warehouse."
+
+    db.add(
+        DeliveryTracking(
+            delivery_order_id=order.id,
+            vehicle_id=order.vehicle_id,
+            latitude=new_lat,
+            longitude=new_lng,
+            progress_percent=next_pct,
+            status_note=note,
+            is_simulated_gps=True,
+        )
+    )
     return {
-        "simulation_state": SIMULATION_STATE,
-        "orchestration": orch_result,
+        "order_code": order.order_code,
+        "delivery_status": order.delivery_status,
+        "progress_percent": next_pct,
+        "latitude": new_lat,
+        "longitude": new_lng,
+        "is_simulated_gps": True,
     }
 
 
 async def advance_simulation_deliveries(db: Session) -> Dict[str, Any]:
-    """
-    Advance approved simulated deliveries along their route coordinates (clearly labelled SIMULATED GPS)
-    from approved -> dispatched -> in_transit -> delivered.
-    Never advances unapproved orders.
-    """
+    """Advance approved simulated deliveries along route coordinates (labelled SIMULATED GPS)."""
     if SIMULATION_STATE.get("status") == "paused":
         return {"message": "Simulation is paused", "simulation_state": SIMULATION_STATE, "updated_orders": []}
 
@@ -339,71 +398,7 @@ async def advance_simulation_deliveries(db: Session) -> Dict[str, Any]:
             "updated_orders": [],
         }
 
-    updated: List[Dict[str, Any]] = []
-    for order in orders:
-        wh = db.query(Warehouse).filter(Warehouse.id == order.warehouse_id).first()
-        orig_lat = wh.latitude if wh else order.destination_lat
-        orig_lng = wh.longitude if wh else order.destination_lng
-        last_track = (
-            db.query(DeliveryTracking)
-            .filter(DeliveryTracking.delivery_order_id == order.id)
-            .order_by(DeliveryTracking.recorded_at.desc())
-            .first()
-        )
-        cur_pct = last_track.progress_percent if last_track else 0.0
-        next_pct = min(100.0, cur_pct + 35.0)
-        frac = next_pct / 100.0
-        new_lat = round(orig_lat + (order.destination_lat - orig_lat) * frac, 5)
-        new_lng = round(orig_lng + (order.destination_lng - orig_lng) * frac, 5)
-
-        if next_pct >= 100.0:
-            order.delivery_status = "delivered"
-            note = "[SIMULATED GPS] Relief convoy arrived at destination & confirmed receipt."
-            if order.vehicle_id:
-                veh = db.query(Vehicle).filter(Vehicle.id == order.vehicle_id).first()
-                if veh:
-                    veh.latitude = new_lat
-                    veh.longitude = new_lng
-                    veh.status = "idle"
-                    veh.availability = True
-                    veh.current_location_name = order.destination_name
-            # Release reserved inventory upon actual delivery consumption
-            consume_reserved_inventory_for_order(db, order)
-        elif next_pct >= 35.0:
-            order.delivery_status = "in_transit"
-            note = f"[SIMULATED GPS] Convoy in transit ({int(next_pct)}% complete)."
-            if order.vehicle_id:
-                veh = db.query(Vehicle).filter(Vehicle.id == order.vehicle_id).first()
-                if veh:
-                    veh.latitude = new_lat
-                    veh.longitude = new_lng
-                    veh.status = "in_transit"
-        else:
-            order.delivery_status = "dispatched"
-            note = "[SIMULATED GPS] Convoy departed warehouse."
-
-        db.add(
-            DeliveryTracking(
-                delivery_order_id=order.id,
-                vehicle_id=order.vehicle_id,
-                latitude=new_lat,
-                longitude=new_lng,
-                progress_percent=next_pct,
-                status_note=note,
-                is_simulated_gps=True,
-            )
-        )
-        updated.append(
-            {
-                "order_code": order.order_code,
-                "delivery_status": order.delivery_status,
-                "progress_percent": next_pct,
-                "latitude": new_lat,
-                "longitude": new_lng,
-                "is_simulated_gps": True,
-            }
-        )
-
+    updated = [_step_single_sim_delivery(db, order) for order in orders]
     all_sim_orders = db.query(DeliveryOrder).filter(DeliveryOrder.is_simulated.is_(True)).all()
     if all_sim_orders and all(o.delivery_status in ("delivered", "cancelled") for o in all_sim_orders):
         SIMULATION_STATE["status"] = "completed"

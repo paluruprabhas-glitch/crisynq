@@ -1,6 +1,7 @@
-from email.message import EmailMessage
 import smtplib
-from typing import Dict, Any
+from email.message import EmailMessage
+from typing import Any, Dict
+
 from app.core.config import get_settings
 
 settings = get_settings()

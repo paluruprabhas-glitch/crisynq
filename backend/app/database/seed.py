@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from typing import Dict
+
 from sqlalchemy.orm import Session
+
 from app.models.db_models import (
     AffectedLocation,
     EmergencyIncident,

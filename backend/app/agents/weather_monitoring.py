@@ -1,4 +1,5 @@
 from typing import Any, Dict, List
+
 from app.agents.agent_base import BaseAgentResult, Timer
 from app.integrations.gemini_client import invoke_gemini_json
 from app.integrations.weather_client import fetch_weather_observation

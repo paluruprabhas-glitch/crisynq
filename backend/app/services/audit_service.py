@@ -1,7 +1,9 @@
 import logging
 from typing import Any, Dict, List, Optional, Set
+
 from fastapi import WebSocket
 from sqlalchemy.orm import Session
+
 from app.models.db_models import AuditLog, Notification, User
 
 logger = logging.getLogger(__name__)
